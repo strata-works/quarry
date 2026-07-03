@@ -1,0 +1,52 @@
+"""Decode the MindMaze castle out of ENCARTA.EXE (PE32).
+
+The game (CMindmazeView/CMaze) stores its content in data-table arrays: char*
+pointer arrays for banter + art, and a room/door table for the graph. This
+module parses the PE, maps virtual addresses to file offsets, and walks those
+tables — the same byte-level approach as the MINDMAZE.DB parser. Text is cp1252.
+"""
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass
+
+_ENC = "cp1252"
+
+
+@dataclass
+class PeImage:
+    data: bytes
+    image_base: int
+    sections: list[tuple[str, int, int, int, int]]  # (name, va, vsize, raw_ptr, raw_size)
+
+    def va_to_off(self, va: int) -> int | None:
+        rel = va - self.image_base
+        for _name, va0, vsz, ptr, rsz in self.sections:
+            if va0 <= rel < va0 + max(vsz, rsz):
+                return ptr + (rel - va0)
+        return None
+
+    def off_to_va(self, off: int) -> int | None:
+        for _name, va0, _vsz, ptr, rsz in self.sections:
+            if ptr <= off < ptr + rsz:
+                return self.image_base + va0 + (off - ptr)
+        return None
+
+
+def parse_pe(data: bytes) -> PeImage:
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe:pe + 4] != b"PE\x00\x00":
+        raise ValueError("not a PE image")
+    coff = pe + 4
+    nsec = struct.unpack_from("<H", data, coff + 2)[0]
+    optsz = struct.unpack_from("<H", data, coff + 16)[0]
+    opt = coff + 20
+    image_base = struct.unpack_from("<I", data, opt + 28)[0]
+    sect_start = opt + optsz
+    sections: list[tuple[str, int, int, int, int]] = []
+    for i in range(nsec):
+        o = sect_start + i * 40
+        name = data[o:o + 8].rstrip(b"\x00").decode("latin1")
+        vsz, va, rsz, ptr = struct.unpack_from("<IIII", data, o + 8)
+        sections.append((name, va, vsz, ptr, rsz))
+    return PeImage(data=data, image_base=image_base, sections=sections)
