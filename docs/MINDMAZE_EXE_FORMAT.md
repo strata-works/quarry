@@ -135,16 +135,39 @@ Not yet wired into a `quarry.mindmaze_exe` accessor — the banter/DIB
 primitives above are sufficient to decode it ad hoc (walk four dwords at a
 time from `0x2e3bb8`) but there's no dedicated `extract_score_ranks()` yet.
 
-## 6. Room/door table — under investigation
+## 6. Room/door graph — code-entangled; FALLBACK taken
 
-**Not yet located.** Given the data-table architecture used for banter, DIB,
-and score/rank, the working hypothesis (per
-`docs/superpowers/specs/2026-07-02-mindmaze-05a-castle-re-design.md` §2/§4)
-is a parallel struct array of `{backdrop_ptr, character_ptr, area, door
-targets[]}`, indexed the same way as the tables above, likely sitting near
-the banter/DIB/score run in `.data` (offsets past `0x2e3c14`, before the next
-unrelated Encarta-core block at `~0x2e5000`) or referenced from a table of
-struct pointers rather than inline. This is the front-loaded crack task for
-Phase 5a Task 5; if it resists a time-boxed effort the fallback (per the
-design spec) is to recover the room list from the backdrop DIB inventory and
-author a faithful door graph over it, flagged reconstructed.
+**Outcome of the Task-5 crack: the room/door connectivity is NOT a clean data
+table — it is entangled in `CMaze`'s compiled code.** Evidence from a bounded
+crack effort:
+
+- Unlike the banter/DIB/score arrays (which are read via a computed base
+  pointer and appear **0×** as direct immediates in `.text`), the u16-pair
+  table at VA `0x6e2384` (file off `0x2e2384`; pairs of small indices 6–24
+  bracketed by `0xffff` sentinels) is referenced **17×** as a direct immediate
+  across `.text` — i.e. the maze structure is walked by code from many sites,
+  not decoded from one array.
+- No parallel `{backdrop, character, area, doors}` struct array was found near
+  the banter/DIB/score run; the room→backdrop→character binding is also
+  code-built.
+- Tooling available is `objdump` only (no decompiler); tracing 17 code sites to
+  reconstruct the exact graph is a deep, open-ended effort.
+
+**Decision (surfaced to the human per the design spec):** take the fallback.
+
+**What Phase 5a ships (`recover_characters` / `decode_rooms` in
+`quarry/mindmaze_exe.py`):**
+
+- **Authentic (decoded from the EXE):** the character roster + their banter
+  lines (attributed to characters by signature phrase — the *lines* are
+  original, the line→character *attribution* is reconstructed), the story/win
+  text, and the art ids.
+- **Reconstructed (authored):** the room/door graph — a connected 9-wing-style
+  castle (`atrium` host → … → `throne` goal) over the recovered characters,
+  using genuine extracted backdrop art. Rooms are dropped if their character was
+  not recovered. This is flagged reconstructed in code and here.
+
+The graph is intentionally a simple connected spine for this first cut; a
+richer layout (and, if ever wanted, a real disassembly of `CMaze` to recover
+the exact original connectivity) can replace `authored_castle()` later without
+touching the decode or storage code.

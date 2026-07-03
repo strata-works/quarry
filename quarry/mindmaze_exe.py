@@ -117,3 +117,132 @@ def extract_banter_blocks(img: PeImage, *,
         else:
             off += 4
     return blocks
+
+
+# --- Character roster + authentic banter attribution ---------------------------
+# The exact banter->character binding is entangled in CMaze's compiled code (the
+# room table is code-built, not a clean data array — see
+# docs/MINDMAZE_EXE_FORMAT.md), so we attribute the *authentically recovered*
+# lines to characters by signature phrase (first match wins per line). The LINES
+# are original Encarta content; the attribution is reconstructed.
+# (id, sprite_set art id, signature phrases)
+_CHAR_SIGNATURES: list[tuple[str, str, list[str]]] = [
+    ("parrot", "parrot", ["Polly", "squawk", "green parrot"]),
+    ("guard", "suitarm", ["Halt! Who goes there"]),
+    ("sorceress", "sorceres",
+     ["Rodent's blood", "sorceress", "any witches", "spoil my potion"]),
+    ("alchemist", "alchem",
+     ["sulfur", "sulphur", "apprenticed under", "blow up this"]),
+    ("lady", "secnldy", ["Joseph", "knighthood", "marry my love"]),
+    ("prisoner", "maninst",
+     ["the stocks", "from my time", "sentenced to one night", "demand to see"]),
+    ("servant", "servant", ["I'm just a servant"]),
+    ("duke", "duke", ["One less servant", "cuts sixpence", "court sage"]),
+    ("king", "king", ["As your king", "royal treasury"]),
+    ("queen", "queen", ["et cetera", "etcetera", "appointment to see me"]),
+    ("merchant", "asiantra",
+     ["trade goods", "Salutations", "spices, teas", "rare, wonderful"]),
+]
+
+
+def recover_characters(img: PeImage) -> dict[str, tuple[str, str, list[str]]]:
+    """Recover the character roster with their authentic banter.
+
+    Returns ``{char_id: (sprite_set, greeting, banter_lines)}``. Each recovered
+    banter line is assigned to the first character whose signature phrase it
+    contains. The lines are authentic (decoded from ENCARTA.EXE); the
+    line->character attribution is reconstructed.
+    """
+    blocks = extract_banter_blocks(img)
+    lines: dict[str, list[str]] = {cid: [] for cid, _s, _k in _CHAR_SIGNATURES}
+    for b in blocks:
+        for cid, _sprite, keys in _CHAR_SIGNATURES:
+            if any(k in b for k in keys):
+                lines[cid].append(b)
+                break
+    roster: dict[str, tuple[str, str, list[str]]] = {}
+    for cid, sprite, _keys in _CHAR_SIGNATURES:
+        if lines[cid]:
+            roster[cid] = (sprite, lines[cid][0], lines[cid])
+    return roster
+
+
+# --- Authored castle graph (RECONSTRUCTED) -------------------------------------
+# The room/door connectivity is code-entangled in CMaze (17 .text refs to its
+# table; no clean data array; no decompiler available — see
+# docs/MINDMAZE_EXE_FORMAT.md). Per the Phase-5a fallback, this graph is AUTHORED
+# faithfully over the authentically-recovered characters + real art, and is
+# flagged reconstructed. Backdrop ids are genuine extracted MINDMAZE.EIT art.
+
+
+@dataclass
+class MmRoom:
+    id: str
+    area: int | None
+    backdrop_id: str
+    character_id: str
+    is_goal: bool
+    doors: dict[str, str]  # direction -> target room id
+
+
+_OPPOSITE = {"right": "left", "tower": "south"}
+# spine directions alternate so a room's forward door (right/tower) never
+# collides with its backward door (left/south).
+_SPINE_DIRS = ["right", "tower"]
+
+# (id, area 0-8, backdrop art id, character id, is_goal). Rooms are dropped if
+# their character was not recovered; the atrium is the entry (jester host).
+_ROOM_SPECS: list[tuple[str, int, str, str, bool]] = [
+    ("atrium", 0, "atrium", "jester", False),
+    ("gatehouse", 0, "rmofdoor", "guard", False),
+    ("servants", 1, "plnwalls", "servant", False),
+    ("kitchen", 1, "dunrm", "alchemist", False),
+    ("gallery", 2, "walltre1", "parrot", False),
+    ("tower", 2, "walltre2", "sorceress", False),
+    ("library", 3, "bookshlf", "merchant", False),
+    ("cellar", 3, "dunrm", "prisoner", False),
+    ("solar", 4, "plnwalls", "lady", False),
+    ("study", 5, "rmofdoor", "duke", False),
+    ("audience", 6, "atrium", "queen", False),
+    ("throne", 7, "atrium", "king", True),
+]
+
+
+def authored_castle(roster: dict[str, tuple[str, str, list[str]]]) -> list[MmRoom]:
+    """Build the reconstructed castle graph over the recovered characters.
+
+    A connected spine (bidirectional doors) from the atrium to the throne (goal),
+    including only rooms whose character was recovered ('jester' is the host and
+    is always present).
+    """
+    have = set(roster) | {"jester"}
+    specs = [s for s in _ROOM_SPECS if s[3] in have]
+    rooms = {s[0]: MmRoom(s[0], s[1], s[2], s[3], s[4], {}) for s in specs}
+    ids = [s[0] for s in specs]
+
+    def link(a: str, b: str, direction: str) -> None:
+        rooms[a].doors[direction] = b
+        rooms[b].doors[_OPPOSITE[direction]] = a
+
+    for i in range(len(ids) - 1):
+        link(ids[i], ids[i + 1], _SPINE_DIRS[i % len(_SPINE_DIRS)])
+    return list(rooms.values())
+
+
+def build_characters(img: PeImage, rooms: list[MmRoom]) -> dict[str, tuple[str, str, list[str]]]:
+    """The character roster (sprite, greeting, banter) for the characters that
+    appear in [rooms]. The 'jester' host has no in-castle banter in the EXE, so a
+    short authored host greeting is supplied for it (flagged reconstructed)."""
+    roster = recover_characters(img)
+    used = {r.character_id for r in rooms}
+    out = {cid: v for cid, v in roster.items() if cid in used}
+    if "jester" in used:
+        out["jester"] = ("jester", "Welcome to the castle, traveller!",
+                         ["Welcome to the castle, traveller!"])
+    return out
+
+
+def decode_rooms(img: PeImage) -> list[MmRoom]:
+    """The castle rooms. Content (characters/banter/art) is authentic; the
+    room/door graph is authored (reconstructed) per the Phase-5a fallback."""
+    return authored_castle(recover_characters(img))
