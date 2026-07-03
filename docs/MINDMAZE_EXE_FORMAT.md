@@ -67,21 +67,26 @@ dense run of `char*` pointers in `.data`:
   (`len >= 20`, not a `.DIB` name) after de-duplication by entry offset — the
   rest are short filler entries (`'A'`, `'8ng'`, ...) inside the same run,
   the tail of a neighbouring struct rather than more banter.
-- Two smaller banter-bearing runs sit further along at `0x2e3ecc` and
-  `0x2e4040`/`0x2e40a8` (Encarta-core UI/date-format strings interleaved with
-  a handful of MindMaze lines) — `extract_banter_blocks` picks these up too
-  since it scans the whole `.data` section, not just the primary anchor.
+- Encarta-core noise lives further along `.data`, outside this window — e.g.
+  pointer runs at `~0x2e3ed4`+ resolve to encyclopedia category labels (e.g.
+  `"Physical Science and Technology"`) and printf date-format templates (e.g.
+  `"%1%2 BC - %3%4 years ago "`). These are **not** MindMaze banter; an
+  unbounded whole-`.data` scan would incorrectly pick them up.
 - Encoding: **cp1252** (matches `MINDMAZE.DB`).
-- Recovery function: `extract_banter_blocks(img) -> list[str]` in
-  `quarry/mindmaze_exe.py`. It scans `.data` raw-pointer-by-raw-pointer,
-  calling `walk_ptr_array` at every dword offset; a hit of length ≥ 4 is kept
-  as a "run," and entries that read as banter (long, sentence-like, not a
-  `.DIB` name) are appended in file order, de-duplicated by their entry file
-  offset (`seen: set[int]`) since some lines are reused verbatim by more than
-  one pointer array (e.g. the two guard "Halt! Who goes there?" variants
-  above the throne-room congratulations text, or British/American spelling
-  pairs like `traveler`/`traveller`).
-- Verified against the real EXE: **151 blocks** recovered, including the
+- Recovery function: `extract_banter_blocks(img, *, window_start=0x2E2000,
+  window_end=0x2E2A00) -> list[str]` in `quarry/mindmaze_exe.py`. It scans
+  only the documented MindMaze banter window of `.data`
+  (`window_start`..`window_end`, defaulting to the anchored `~0x2e2000`–
+  `0x2e2a00` range) raw-pointer-by-raw-pointer, calling `walk_ptr_array` at
+  every dword offset; a hit of length ≥ 4 is kept as a "run," and entries
+  that read as banter (long, sentence-like, not a `.DIB` name) are appended
+  in file order, de-duplicated by their entry file offset (`seen: set[int]`)
+  since some lines are reused verbatim by more than one pointer array (e.g.
+  the two guard "Halt! Who goes there?" variants above the throne-room
+  congratulations text, or British/American spelling pairs like
+  `traveler`/`traveller`). Bounding the scan to this window keeps the roster
+  free of the unrelated Encarta-core noise described above.
+- Verified against the real EXE: **136 blocks** recovered, including the
   three lines used as authenticity anchors — `"Halt! Who goes there? ..."`
   (the guards), `"...That Zorlock is at fault here..."` (the villain), and
   `"...make your way to the throne room..."` (the win path).

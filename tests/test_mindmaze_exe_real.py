@@ -23,3 +23,10 @@ class RealExeBanterTests(unittest.TestCase):
         self.assertIn("Halt! Who goes there", joined)      # the guard
         self.assertIn("Zorlock", joined)                    # the villain
         self.assertIn("throne room", joined)                # the win path
+
+    def test_excludes_non_banter_encarta_noise(self):
+        joined = "\n".join(self.banter)
+        self.assertNotIn("Physical Science and Technology", joined)  # category label
+        self.assertNotIn("%1%2", joined)                            # date-format template
+        # still a real roster
+        self.assertGreater(len(self.banter), 60)
