@@ -56,7 +56,7 @@ def _synthetic_pe():
     # Minimal PE: DOS stub with e_lfanew, "PE\0\0", COFF (1 section),
     # a 4-byte optional header carrying only image_base, then one section.
     image_base = 0x400000
-    opt = struct.pack('<I', image_base)                 # our tiny optional header = just image_base
+    opt = b'\x00' * 28 + struct.pack('<I', image_base)  # image_base at opt+28 (real PE32 layout)
     coff = struct.pack('<HHIIIHH', 0x14c, 1, 0, 0, 0, len(opt), 0)  # machine, nsec=1, ..., optsz
     pe_off = 0x40
     sec_va, sec_vsz, sec_raw, sec_rsz = 0x1000, 0x200, 0x200, 0x200
@@ -191,7 +191,7 @@ def _pe_with_strings():
     # .data section (va 0x1000 / raw 0x200): put two strings and a 2-entry
     # pointer array to them, followed by a zero terminator dword.
     image_base = 0x400000
-    opt = struct.pack('<I', image_base)
+    opt = b'\x00' * 28 + struct.pack('<I', image_base)  # image_base at opt+28 (real PE32 layout)
     coff = struct.pack('<HHIIIHH', 0x14c, 1, 0, 0, 0, len(opt), 0)
     pe_off = 0x40
     raw = 0x200
