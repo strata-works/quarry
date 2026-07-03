@@ -63,10 +63,11 @@ dense run of `char*` pointers in `.data`:
 - **File offset range:** `0x2e2594`–`0x2e27d8` (within the `.data` section,
   raw `0x2dd000`–`0x2f0000`; this is the run the recon anchored to as
   `~0x2e2000`–`0x2e2a00`).
-- **146 consecutive pointer entries**; 136 resolve to banter-length strings
-  (`len >= 20`, not a `.DIB` name) after de-duplication by entry offset — the
-  rest are short filler entries (`'A'`, `'8ng'`, ...) inside the same run,
-  the tail of a neighbouring struct rather than more banter.
+- **146 consecutive pointer entries**; after de-duplication *by string value*
+  (see below), **121 distinct** banter-length strings remain (`len >= 20`, not a
+  `.DIB` name) — the rest are short filler entries (`'A'`, `'8ng'`, ...) inside
+  the same run (the tail of a neighbouring struct rather than more banter) or
+  exact repeats of a string reached through more than one pointer slot.
 - Encarta-core noise lives further along `.data`, outside this window — e.g.
   pointer runs at `~0x2e3ed4`+ resolve to encyclopedia category labels (e.g.
   `"Physical Science and Technology"`) and printf date-format templates (e.g.
@@ -80,14 +81,18 @@ dense run of `char*` pointers in `.data`:
   `0x2e2a00` range) raw-pointer-by-raw-pointer, calling `walk_ptr_array` at
   every dword offset; a hit of length ≥ 4 is kept as a "run," and entries
   that read as banter (long, sentence-like, not a `.DIB` name) are appended
-  in file order, de-duplicated by their entry file offset (`seen: set[int]`)
-  since some lines are reused verbatim by more than one pointer array (e.g.
-  the two guard "Halt! Who goes there?" variants above the throne-room
-  congratulations text, or British/American spelling pairs like
-  `traveler`/`traveller`). Bounding the scan to this window keeps the roster
-  free of the unrelated Encarta-core noise described above.
-- Verified against the real EXE: **136 blocks** recovered, including the
-  three lines used as authenticity anchors — `"Halt! Who goes there? ..."`
+  in file order, de-duplicated **by the string value** (`seen: set[str]`).
+  Value-keyed (not slot-keyed) dedup matters because the same string is
+  reached through more than one pointer slot — two pointer arrays in the run
+  both reference the shared guard/parrot guard strings — so an offset-keyed
+  set would emit those verbatim repeats as distinct lines and inflate the
+  roster. Note that near-identical-but-distinct strings (the two guard
+  "Halt! Who goes there?" *variants*, or British/American spelling pairs like
+  `traveler`/`traveller`) are genuinely different bytes and are correctly kept
+  as separate lines — only exact repeats collapse. Bounding the scan to this
+  window keeps the roster free of the unrelated Encarta-core noise above.
+- Verified against the real EXE: **121 distinct blocks** recovered, including
+  the three lines used as authenticity anchors — `"Halt! Who goes there? ..."`
   (the guards), `"...That Zorlock is at fault here..."` (the villain), and
   `"...make your way to the throne room..."` (the win path).
 
@@ -174,12 +179,12 @@ touching the decode or storage code.
 
 **Attribution coverage & caveats:**
 
-- Of the 136 decoded blocks, **~101 are attributed to characters**, **8 are
-  non-character** (the score-tier rank poems + the win/completion text, left
-  unattributed by design), and **~27 are a residual of generic greeting lines**
-  that cannot be told apart between characters without the (code-entangled) room
-  map — these stay unattributed rather than being force-assigned to the wrong
-  character.
+- Of the 121 distinct decoded blocks, **90 are attributed to characters**, **8
+  are non-character** (the score-tier rank poems + the win/completion text, left
+  unattributed by design), and the remaining **~23 are a residual of generic
+  greeting lines** that cannot be told apart between characters without the
+  (code-entangled) room map — these stay unattributed rather than being
+  force-assigned to the wrong character.
 - The **queen is not placed** in the castle: `QUEEN.DIB` is referenced by the
   EXE but was not in the `MINDMAZE.EIT` asset extraction, so no queen sprite
   resolves. Every character that IS placed uses a real extracted sprite

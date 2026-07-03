@@ -23,8 +23,11 @@ class PeImage:
 
     def va_to_off(self, va: int) -> int | None:
         rel = va - self.image_base
-        for _name, va0, vsz, ptr, rsz in self.sections:
-            if va0 <= rel < va0 + max(vsz, rsz):
+        for _name, va0, _vsz, ptr, rsz in self.sections:
+            # Only the raw-backed range [va0, va0+rsz) has file bytes; a VA in a
+            # section's zero-fill vsize tail (vsize > rawsize) has no file offset
+            # and must NOT map into the next section's raw data.
+            if va0 <= rel < va0 + rsz:
                 return ptr + (rel - va0)
         return None
 
@@ -103,17 +106,21 @@ def extract_banter_blocks(img: PeImage, *,
         return []
     _n, _va, _vsz, raw_ptr, raw_size = data_sec
     blocks: list[str] = []
-    seen: set[int] = set()
+    # De-dup by the string VALUE, not the pointer-slot offset: the same banter
+    # string is pointed at from more than one slot (e.g. two pointer arrays both
+    # reference the shared guard/parrot guard strings), and a slot-keyed set would
+    # emit those repeats as distinct lines, inflating the roster with duplicates.
+    seen: set[str] = set()
     sec_end = raw_ptr + raw_size
     off = max(raw_ptr, window_start)
     end = min(sec_end, window_end)
     while off + 4 <= end:
         run = walk_ptr_array(img, off, limit=8192)
         if len(run) >= 4:
-            for entry_off, s in run:
+            for _entry_off, s in run:
                 # banter = a real sentence; skip short tokens and .DIB names
-                if len(s) >= 20 and not s.upper().endswith(".DIB") and entry_off not in seen:
-                    seen.add(entry_off)
+                if len(s) >= 20 and not s.upper().endswith(".DIB") and s not in seen:
+                    seen.add(s)
                     blocks.append(s)
             off = run[-1][0] + 4
         else:

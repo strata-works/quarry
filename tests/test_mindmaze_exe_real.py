@@ -87,10 +87,11 @@ class RealExeCastleTests(unittest.TestCase):
         self.assertTrue(any("riddle" in ln for ln in lines))
 
     def test_attribution_covers_most_character_lines(self):
-        # Broad attribution: the large majority of the 136 decoded blocks land on
-        # a character (rank poems + win text are correctly NOT character banter).
+        # Broad attribution: the large majority of the 121 distinct decoded blocks
+        # land on a character (rank poems + win text are correctly NOT character
+        # banter; a residual of generic greetings stays unattributed by design).
         attributed = sum(len(v[2]) for v in self.roster.values())
-        self.assertGreater(attributed, 90)
+        self.assertGreater(attributed, 80)
 
     def test_every_room_sprite_is_real_extracted_art(self):
         # No room may reference a sprite whose art was not extracted from
