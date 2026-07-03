@@ -7,8 +7,10 @@ tables — the same byte-level approach as the MINDMAZE.DB parser. Text is cp125
 """
 from __future__ import annotations
 
+import os
 import struct
 from dataclasses import dataclass
+from pathlib import Path
 
 _ENC = "cp1252"
 
@@ -273,3 +275,34 @@ def decode_rooms(img: PeImage) -> list[MmRoom]:
     """The castle rooms. Content (characters/banter/art) is authentic; the
     room/door graph is authored (reconstructed) per the Phase-5a fallback."""
     return authored_castle(recover_characters(img))
+
+
+def store_castle(store, characters: dict[str, tuple[str, str, list[str]]],
+                 rooms: list["MmRoom"]) -> None:
+    for cid, (sprite, greeting, banter) in characters.items():
+        store.add_mm_character(cid, sprite, greeting, banter)
+    for r in rooms:
+        store.add_mm_room(r.id, r.area, r.backdrop_id, r.character_id, r.is_goal)
+        for direction, target in r.doors.items():
+            store.add_mm_door(r.id, direction, target)
+
+
+def discover_encarta_exe(src: str) -> list[Path]:
+    found: list[Path] = []
+    for dirpath, _dirs, files in os.walk(src):
+        for fn in files:
+            if fn.upper() == "ENCARTA.EXE":
+                found.append(Path(dirpath) / fn)
+    return sorted(found)
+
+
+def ingest_castle(exe_path, store) -> dict:
+    img = parse_pe(Path(exe_path).read_bytes())
+    rooms = decode_rooms(img)
+    # characters: id -> (sprite_set, greeting, banter[]) — assembled by decode_rooms'
+    # character recovery; build_characters(img, rooms) returns this mapping.
+    characters = build_characters(img, rooms)
+    store_castle(store, characters, rooms)
+    store.commit()
+    return {"characters": len(characters), "rooms": len(rooms),
+            "doors": sum(len(r.doors) for r in rooms)}
