@@ -50,3 +50,32 @@ def parse_pe(data: bytes) -> PeImage:
         vsz, va, rsz, ptr = struct.unpack_from("<IIII", data, o + 8)
         sections.append((name, va, vsz, ptr, rsz))
     return PeImage(data=data, image_base=image_base, sections=sections)
+
+
+def read_cstr(img: PeImage, va: int) -> str | None:
+    off = img.va_to_off(va)
+    if off is None or off >= len(img.data):
+        return None
+    end = img.data.find(b"\x00", off)
+    if end < 0:
+        end = off
+    raw = img.data[off:end]
+    if not raw or not (32 <= raw[0] < 127):
+        return None
+    return raw.decode(_ENC, errors="replace")
+
+
+def walk_ptr_array(img: PeImage, start_off: int, *, limit: int = 4096) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    off = start_off
+    n = len(img.data)
+    for _ in range(limit):
+        if off + 4 > n:
+            break
+        va = struct.unpack_from("<I", img.data, off)[0]
+        s = read_cstr(img, va)
+        if s is None:
+            break
+        out.append((off, s))
+        off += 4
+    return out
