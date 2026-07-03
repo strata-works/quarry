@@ -82,6 +82,25 @@ CREATE TABLE IF NOT EXISTS mm_answer(
 );
 CREATE INDEX IF NOT EXISTS idx_mm_answer_question ON mm_answer(question_id);
 CREATE INDEX IF NOT EXISTS idx_mm_answer_article  ON mm_answer(article_refid);
+CREATE TABLE IF NOT EXISTS mm_character(
+    id          TEXT PRIMARY KEY,   -- 'jester','sorceres','duke',...
+    sprite_set  TEXT,               -- art id (e.g. 'jester' -> jester1..4)
+    greeting    TEXT,               -- primary intro line (authentic)
+    banter_json TEXT                -- all recovered lines, JSON array
+);
+CREATE TABLE IF NOT EXISTS mm_room(
+    id           TEXT PRIMARY KEY,
+    area         INTEGER,           -- castle wing 0-8 (nullable)
+    backdrop_id  TEXT,              -- art id (e.g. 'atrium')
+    character_id TEXT,              -- -> mm_character.id
+    is_goal      INTEGER            -- 1 for the throne/goal room
+);
+CREATE TABLE IF NOT EXISTS mm_door(
+    room_id        TEXT,
+    direction      TEXT,            -- left|right|tower|north|south
+    target_room_id TEXT,
+    PRIMARY KEY (room_id, direction)
+);
 """
 
 
@@ -193,6 +212,39 @@ class ContentStore:
 
     def mm_answer_count(self) -> int:
         return self.db.execute("SELECT count(*) FROM mm_answer").fetchone()[0]
+
+    def add_mm_character(self, id: str, sprite_set: str, greeting: str,
+                         banter: list[str]) -> None:
+        import json
+        self.db.execute(
+            "INSERT OR REPLACE INTO mm_character(id, sprite_set, greeting, banter_json) "
+            "VALUES (?,?,?,?)",
+            (id, sprite_set, greeting, json.dumps(banter)),
+        )
+
+    def add_mm_room(self, id: str, area, backdrop_id: str, character_id: str,
+                    is_goal: bool) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO mm_room(id, area, backdrop_id, character_id, is_goal) "
+            "VALUES (?,?,?,?,?)",
+            (id, area, backdrop_id, character_id, 1 if is_goal else 0),
+        )
+
+    def add_mm_door(self, room_id: str, direction: str, target_room_id: str) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO mm_door(room_id, direction, target_room_id) "
+            "VALUES (?,?,?)",
+            (room_id, direction, target_room_id),
+        )
+
+    def mm_character_count(self) -> int:
+        return self.db.execute("SELECT count(*) FROM mm_character").fetchone()[0]
+
+    def mm_room_count(self) -> int:
+        return self.db.execute("SELECT count(*) FROM mm_room").fetchone()[0]
+
+    def mm_door_count(self) -> int:
+        return self.db.execute("SELECT count(*) FROM mm_door").fetchone()[0]
 
     def backfill_article_titles(self) -> int:
         """Set article.title from the same-refid DATA* media record.

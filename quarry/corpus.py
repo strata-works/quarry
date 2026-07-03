@@ -20,6 +20,7 @@ from strata_akc_dump.portable_akc import write_refid_key_map
 from .assets import ingest_eit
 from .ingest import ingest_akc, ingest_data
 from .mindmaze import discover_mindmaze_db, ingest_mindmaze
+from .mindmaze_exe import discover_encarta_exe, ingest_castle
 from .store import ContentStore
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ def build_corpus(
     with_content: bool = True,
     with_media: bool = True,
     with_mindmaze: bool = True,
+    with_castle: bool = True,
     workers: int | None = None,
 ) -> dict:
     akcs = discover_content_akc(src) if with_content else []
@@ -154,6 +156,13 @@ def build_corpus(
             totals["mindmaze"]["answers"] += stats["answers"]
             totals["mindmaze"]["with_area"] += stats["with_area"]
             logger.warning("ingested %s: %s", db_path.name, stats)
+
+    # MindMaze castle (ENCARTA.EXE: characters/rooms/doors). Runs after the
+    # MindMaze question pass.
+    if with_castle:
+        for exe in discover_encarta_exe(src):
+            stats = ingest_castle(exe, store)
+            logger.warning("ingested castle from %s: %s", exe.name, stats)
 
     # Article titles live in the same-refid DATA* record, not the body XML; fill them
     # once content + media are in place (idempotent, no-ops if either side is absent).
