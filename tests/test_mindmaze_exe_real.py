@@ -93,11 +93,25 @@ class RealExeCastleTests(unittest.TestCase):
         self.assertGreater(attributed, 90)
 
     def test_every_room_sprite_is_real_extracted_art(self):
-        # No room may reference a sprite that was not extracted from MINDMAZE.EIT
-        # (this is what caught the missing QUEEN.DIB). These are the real ids.
-        extracted = {"jester", "king", "lady", "duke", "sorceres", "alchem",
-                     "parrot", "servant", "secnldy", "maninst", "suitarm", "asiantra"}
-        chars = build_characters(self.img, self.rooms)
-        for room in self.rooms:
-            sprite = chars[room.character_id][0]
-            self.assertIn(sprite, extracted, f"{room.character_id} sprite {sprite!r}")
+        # No room may reference a sprite whose art was not extracted from
+        # MINDMAZE.EIT (this is what caught the missing QUEEN.DIB). Check against
+        # the real corpus: each sprite id backs a `<id>*.dib` asset family
+        # (e.g. 'jester' -> jester1..4). Skips if the built DB is absent.
+        import sqlite3
+        corpus = Path("build/encarta.sqlite")
+        if not corpus.exists():
+            self.skipTest("build/encarta.sqlite not present")
+        db = sqlite3.connect(corpus)
+        try:
+            chars = build_characters(self.img, self.rooms)
+            for room in self.rooms:
+                sprite = chars[room.character_id][0]
+                n = db.execute(
+                    "SELECT count(*) FROM asset WHERE source='MINDMAZE.EIT' "
+                    "AND ext='.dib' AND baggage_id LIKE ?",
+                    (sprite + "%",),
+                ).fetchone()[0]
+                self.assertGreater(
+                    n, 0, f"{room.character_id} sprite {sprite!r} has no extracted art")
+        finally:
+            db.close()
