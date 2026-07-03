@@ -171,3 +171,18 @@ The graph is intentionally a simple connected spine for this first cut; a
 richer layout (and, if ever wanted, a real disassembly of `CMaze` to recover
 the exact original connectivity) can replace `authored_castle()` later without
 touching the decode or storage code.
+
+**Attribution coverage & caveats:**
+
+- Of the 136 decoded blocks, **~101 are attributed to characters**, **8 are
+  non-character** (the score-tier rank poems + the win/completion text, left
+  unattributed by design), and **~27 are a residual of generic greeting lines**
+  that cannot be told apart between characters without the (code-entangled) room
+  map — these stay unattributed rather than being force-assigned to the wrong
+  character.
+- The **queen is not placed** in the castle: `QUEEN.DIB` is referenced by the
+  EXE but was not in the `MINDMAZE.EIT` asset extraction, so no queen sprite
+  resolves. Every character that IS placed uses a real extracted sprite
+  (asserted by `test_every_room_sprite_is_real_extracted_art`).
+- The **jester** is a real recovered character (the riddle-teller/host), not a
+  fabricated one — its banter is decoded from the EXE.

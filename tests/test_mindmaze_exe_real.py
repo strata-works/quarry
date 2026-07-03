@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from quarry.mindmaze_exe import (
+    build_characters,
     decode_rooms,
     extract_banter_blocks,
     parse_pe,
@@ -77,3 +78,26 @@ class RealExeCastleTests(unittest.TestCase):
             seen.add(rid)
             stack.extend(rooms[rid].doors.values())
         self.assertEqual(seen, set(rooms))                    # connected graph
+
+    def test_jester_recovered_with_authentic_banter(self):
+        # The jester IS the riddle-teller/host — its banter is in the EXE, not fabricated.
+        self.assertIn("jester", self.roster)
+        _sprite, greeting, lines = self.roster["jester"]
+        self.assertTrue(lines)
+        self.assertTrue(any("riddle" in ln for ln in lines))
+
+    def test_attribution_covers_most_character_lines(self):
+        # Broad attribution: the large majority of the 136 decoded blocks land on
+        # a character (rank poems + win text are correctly NOT character banter).
+        attributed = sum(len(v[2]) for v in self.roster.values())
+        self.assertGreater(attributed, 90)
+
+    def test_every_room_sprite_is_real_extracted_art(self):
+        # No room may reference a sprite that was not extracted from MINDMAZE.EIT
+        # (this is what caught the missing QUEEN.DIB). These are the real ids.
+        extracted = {"jester", "king", "lady", "duke", "sorceres", "alchem",
+                     "parrot", "servant", "secnldy", "maninst", "suitarm", "asiantra"}
+        chars = build_characters(self.img, self.rooms)
+        for room in self.rooms:
+            sprite = chars[room.character_id][0]
+            self.assertIn(sprite, extracted, f"{room.character_id} sprite {sprite!r}")

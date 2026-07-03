@@ -125,23 +125,47 @@ def extract_banter_blocks(img: PeImage, *,
 # docs/MINDMAZE_EXE_FORMAT.md), so we attribute the *authentically recovered*
 # lines to characters by signature phrase (first match wins per line). The LINES
 # are original Encarta content; the attribution is reconstructed.
-# (id, sprite_set art id, signature phrases)
+# (id, sprite_set art id, signature phrases). More specific characters are
+# listed first because attribution is first-match-wins per line. Every sprite_set
+# here is a real extracted MINDMAZE.EIT art id (the queen is intentionally absent:
+# QUEEN.DIB is referenced by the EXE but was NOT in the EIT extraction, so no
+# queen room is authored — see docs/MINDMAZE_EXE_FORMAT.md §4/§6).
 _CHAR_SIGNATURES: list[tuple[str, str, list[str]]] = [
     ("parrot", "parrot", ["Polly", "squawk", "green parrot"]),
-    ("guard", "suitarm", ["Halt! Who goes there"]),
+    ("guard", "suitarm", ["Halt! Who goes there", "loyal liege"]),
+    ("jester", "jester",
+     ["I have a riddle for you", "bizarre one", "Hee hee hee, hoo hoo",
+      "amuses me greatly"]),
     ("sorceress", "sorceres",
-     ["Rodent's blood", "sorceress", "any witches", "spoil my potion"]),
+     ["Rodent's blood", "sorceress", "any witches", "spoil my potion",
+      "I summon you", "willing to help out", "power to undo this cur"]),
     ("alchemist", "alchem",
-     ["sulfur", "sulphur", "apprenticed under", "blow up this"]),
-    ("lady", "secnldy", ["Joseph", "knighthood", "marry my love"]),
+     ["sulfur", "sulphur", "apprenticed under", "blow up this", "major discov",
+      "history in the making", "hear you knock", "few calcul",
+      "realize that I was trapped"]),
+    ("lady", "secnldy",
+     ["Joseph", "knighthood", "marry my love", "studied magic when I was younger",
+      "attendants", "canasta"]),
     ("prisoner", "maninst",
-     ["the stocks", "from my time", "sentenced to one night", "demand to see"]),
-    ("servant", "servant", ["I'm just a servant"]),
-    ("duke", "duke", ["One less servant", "cuts sixpence", "court sage"]),
-    ("king", "king", ["As your king", "royal treasury"]),
-    ("queen", "queen", ["et cetera", "etcetera", "appointment to see me"]),
+     ["the stocks", "from my time", "sentenced to one night", "demand to see",
+      "whisked away from my home", "ruffians call this a curse", "Let me out now"]),
+    ("servant", "servant",
+     ["I'm just a servant", "get things done in this castle", "one servant"]),
+    ("duke", "duke",
+     ["One less servant", "cuts sixpence", "court sage", "spending money",
+      "bear to be alone with my thoughts"]),
+    ("king", "king", ["As your king", "visit the royal court", "average citizen"]),
     ("merchant", "asiantra",
-     ["trade goods", "Salutations", "spices, teas", "rare, wonderful"]),
+     ["trade goods", "Salutations", "spices, teas", "rare, wonderful",
+      "no one wants to spend", "sell you my fine", "go to Europe",
+      "uneducated rog"]),
+]
+
+# Blocks that are NOT character banter (correctly left unattributed): the
+# score-tier rank poems and the win/completion text.
+_NON_CHARACTER_KEYS = [
+    "you rank near", "This curse is as nasty", "These puzzles I can't comprehend",
+    "You have completed the task",
 ]
 
 
@@ -151,7 +175,10 @@ def recover_characters(img: PeImage) -> dict[str, tuple[str, str, list[str]]]:
     Returns ``{char_id: (sprite_set, greeting, banter_lines)}``. Each recovered
     banter line is assigned to the first character whose signature phrase it
     contains. The lines are authentic (decoded from ENCARTA.EXE); the
-    line->character attribution is reconstructed.
+    line->character attribution is reconstructed. Rank poems / win text are not
+    character banter and stay unattributed; a residue of generic greeting lines
+    that cannot be told apart without the (code-entangled) room map may also
+    remain unattributed.
     """
     blocks = extract_banter_blocks(img)
     lines: dict[str, list[str]] = {cid: [] for cid, _s, _k in _CHAR_SIGNATURES}
@@ -203,8 +230,8 @@ _ROOM_SPECS: list[tuple[str, int, str, str, bool]] = [
     ("cellar", 3, "dunrm", "prisoner", False),
     ("solar", 4, "plnwalls", "lady", False),
     ("study", 5, "rmofdoor", "duke", False),
-    ("audience", 6, "atrium", "queen", False),
-    ("throne", 7, "atrium", "king", True),
+    # (no queen room: QUEEN.DIB was not extracted, so her sprite can't resolve)
+    ("throne", 6, "atrium", "king", True),
 ]
 
 
@@ -231,14 +258,14 @@ def authored_castle(roster: dict[str, tuple[str, str, list[str]]]) -> list[MmRoo
 
 def build_characters(img: PeImage, rooms: list[MmRoom]) -> dict[str, tuple[str, str, list[str]]]:
     """The character roster (sprite, greeting, banter) for the characters that
-    appear in [rooms]. The 'jester' host has no in-castle banter in the EXE, so a
-    short authored host greeting is supplied for it (flagged reconstructed)."""
+    appear in [rooms] — all recovered authentically from ENCARTA.EXE. If a used
+    character somehow has no recovered banter, a minimal authored placeholder is
+    supplied (flagged reconstructed) so the room still has a resolvable host."""
     roster = recover_characters(img)
     used = {r.character_id for r in rooms}
     out = {cid: v for cid, v in roster.items() if cid in used}
-    if "jester" in used:
-        out["jester"] = ("jester", "Welcome to the castle, traveller!",
-                         ["Welcome to the castle, traveller!"])
+    for cid in used - set(out):
+        out[cid] = (cid, "Welcome, traveller.", ["Welcome, traveller."])
     return out
 
 
