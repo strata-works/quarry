@@ -79,3 +79,33 @@ def walk_ptr_array(img: PeImage, start_off: int, *, limit: int = 4096) -> list[t
         out.append((off, s))
         off += 4
     return out
+
+
+def extract_banter_blocks(img: PeImage) -> list[str]:
+    """Recover the ordered banter strings from the game's char* pointer arrays.
+
+    Rather than hard-code one array start, scan the `.data` section for runs of
+    consecutive dwords that each resolve to a real string, and keep the runs
+    whose strings read as banter (long, sentence-like) rather than short art
+    names. Anchored by recon to `.data` (file offsets ~0x2e2000-0x2e2a00).
+    """
+    data_sec = next((s for s in img.sections if s[0] == ".data"), None)
+    if data_sec is None:
+        return []
+    _n, _va, _vsz, raw_ptr, raw_size = data_sec
+    blocks: list[str] = []
+    seen: set[int] = set()
+    off = raw_ptr
+    end = raw_ptr + raw_size
+    while off + 4 <= end:
+        run = walk_ptr_array(img, off, limit=8192)
+        if len(run) >= 4:
+            for entry_off, s in run:
+                # banter = a real sentence; skip short tokens and .DIB names
+                if len(s) >= 20 and not s.upper().endswith(".DIB") and entry_off not in seen:
+                    seen.add(entry_off)
+                    blocks.append(s)
+            off = run[-1][0] + 4
+        else:
+            off += 4
+    return blocks
