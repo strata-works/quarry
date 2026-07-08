@@ -103,7 +103,6 @@ class TestTour3d(unittest.TestCase):
         for acc in gltf["accessors"]:
             bv = gltf["bufferViews"][acc["bufferView"]]
             self.assertLessEqual(bv["byteOffset"] + bv["byteLength"], len(buf))
-            self.assertIn("min", acc) if acc["type"] == "VEC3" and acc is gltf["accessors"][0] else None
 
         pos_acc = gltf["accessors"][0]
         self.assertIn("min", pos_acc)
