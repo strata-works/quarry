@@ -136,7 +136,7 @@ def meshes_to_gltf(meshes: list) -> tuple[dict, bytes]:
 
     gltf = {
         "asset": {"version": "2.0", "generator": "strata-3dvt-tour3d"},
-        "buffers": [{"byteLength": len(buf), "uri": "acropolis.bin"}],
+        "buffers": [{"byteLength": len(buf), "uri": ""}],
         "bufferViews": bufferviews,
         "accessors": accessors,
         "meshes": gltf_meshes,
@@ -202,9 +202,9 @@ def _assemble_tour(data: dict) -> dict:
     tour = _tour_name(data)
 
     # -- .3sc: aggregate hotspots + CLOUDSCALED placements over this container's scripts.
-    # Skip files with malformed assignments (e.g. `bea`'s geo.3sc has an
-    # ANCHORPOINT using `:` instead of `,` as a separator) rather than
-    # failing the whole tour.
+    # Skip files with malformed assignments (e.g. `rom`'s lhfuncs.3sc and
+    # setText.3sc have an ANCHORPOINT using `:` instead of `,` as a
+    # separator) rather than failing the whole tour.
     hotspots: list = []
     placements: list = []
     skipped: list = []

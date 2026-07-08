@@ -21,9 +21,13 @@ The emitted glTF mixes two kinds of primitives (see `tour3d.meshes_to_gltf`):
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
 _MODE_POINTS = 0
+_COMPONENT_TYPE_U16 = 5123
+_COMPONENT_TYPE_U32 = 5125
+_INDEX_STRUCT_FMT = {_COMPONENT_TYPE_U16: ("H", 2), _COMPONENT_TYPE_U32: ("I", 4)}
 
 
 def _find_basename(out: Path) -> str:
@@ -55,7 +59,8 @@ def check_invariants(out_dir) -> list:
     hotspots_path = out / f"{basename}.hotspots.json"
 
     gltf = json.loads(gltf_path.read_text())
-    binlen = bin_path.stat().st_size
+    binbuf = bin_path.read_bytes()
+    binlen = len(binbuf)
 
     # Every bufferView must fit inside the actual .bin file.
     for i, bv in enumerate(gltf.get("bufferViews", [])):
@@ -104,13 +109,33 @@ def check_invariants(out_dir) -> list:
                             f"!= POSITION count ({nverts})"
                         )
             else:
-                # Triangle primitive: must have a non-empty index accessor.
+                # Triangle primitive: must have a non-empty index accessor,
+                # and every index value must actually address a vertex
+                # within the paired POSITION accessor (catches decoders that
+                # emit indices referencing a different/oversized vertex set).
                 if "indices" not in prim:
                     v.append(f"mesh {name} triangle primitive missing indices")
                 else:
                     idx_acc = accs[prim["indices"]]
-                    if idx_acc.get("count", 0) <= 0:
+                    idx_count = idx_acc.get("count", 0)
+                    if idx_count <= 0:
                         v.append(f"mesh {name} has empty index accessor")
+                    else:
+                        bv = gltf["bufferViews"][idx_acc["bufferView"]]
+                        comp_type = idx_acc.get("componentType")
+                        fmt_info = _INDEX_STRUCT_FMT.get(comp_type)
+                        if fmt_info is None:
+                            v.append(
+                                f"mesh {name} index accessor has unsupported "
+                                f"componentType {comp_type}"
+                            )
+                        else:
+                            fmt_char, size = fmt_info
+                            off = bv["byteOffset"]
+                            raw = binbuf[off : off + idx_count * size]
+                            indices = struct.unpack(f"<{idx_count}{fmt_char}", raw)
+                            if max(indices) >= nverts:
+                                v.append(f"{name} prim has index >= vertex count")
 
     hotspots = json.loads(hotspots_path.read_text())
     for h in hotspots:
