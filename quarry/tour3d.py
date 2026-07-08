@@ -1,0 +1,249 @@
+"""Assemble decoded Acropolis 3DVT IR into glTF 2.0 + scene/hotspot JSON.
+
+Consumes `strata_akc_dump`'s Task 5-7 decoders (`dxrm.parse_x` for the `.x`
+triangle mesh, `threedvt.decode_3cl` for point-cloud statues, `decode_3lt`
+for lights, `parse_3sc` for hotspots + point-cloud placement scale) and
+writes a minimal, dependency-free glTF 2.0 buffer/JSON pair plus companion
+`scene.json`/`hotspots.json` sidecars.
+
+Two geometry kinds land in the SAME glTF buffer:
+  * triangle meshes (`.x`, via `dxrm.parse_x`) -- `mesh.faces` non-empty,
+    emitted as an indexed TRIANGLES primitive (mode 4, the glTF default).
+  * point clouds (`.3cl`, via `threedvt.decode_3cl`) -- `mesh.faces` is
+    ALWAYS empty (that's the point-cloud convention documented on
+    `ir3d.Mesh`); emitted as an un-indexed POINTS primitive (mode 0) with a
+    float `COLOR_0` accessor carrying `mesh.colors` normalized to [0, 1].
+
+`.3cl` point clouds sit at the model origin: `.3sc` CLOUDSCALED entries give
+a uniform model->world *scale* per cloud (applied here), but no translation
+or rotation is recoverable from the corpus, so placed clouds are not
+positioned relative to the rest of the scene -- only correctly sized.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import struct
+from pathlib import Path
+
+from strata_akc_dump import dxrm
+from strata_akc_dump import ir3d
+from strata_akc_dump import threedvt as t3
+from strata_akc_dump import tour_fixtures as tf
+
+logger = logging.getLogger(__name__)
+
+_COMPONENT_TYPE_FLOAT = 5126
+_COMPONENT_TYPE_U32 = 5125
+_TARGET_ARRAY_BUFFER = 34962
+_TARGET_ELEMENT_ARRAY_BUFFER = 34963
+_MODE_POINTS = 0
+_MODE_TRIANGLES = 4
+
+
+def _pad4(buf: bytearray) -> None:
+    """Pad `buf` to a 4-byte boundary (glTV buffer views must stay aligned)."""
+    while len(buf) % 4:
+        buf += b"\x00"
+
+
+def _is_point_cloud(mesh: ir3d.Mesh) -> bool:
+    return bool(mesh.vertices) and not mesh.faces
+
+
+def _triangulate(faces: list) -> list:
+    """Fan-triangulate each (possibly n-gon) face into a flat u32 index list."""
+    idx = []
+    for f in faces:
+        for k in range(1, len(f) - 1):
+            idx += [f[0], f[k], f[k + 1]]
+    return idx
+
+
+def _add_position_accessor(buf: bytearray, bufferviews: list, accessors: list, vertices: list) -> int:
+    _pad4(buf)
+    off = len(buf)
+    for v in vertices:
+        buf += struct.pack("<3f", float(v[0]), float(v[1]), float(v[2]))
+    length = len(buf) - off
+    bv = len(bufferviews)
+    bufferviews.append({"buffer": 0, "byteOffset": off, "byteLength": length, "target": _TARGET_ARRAY_BUFFER})
+    mins = [min(v[i] for v in vertices) for i in range(3)]
+    maxs = [max(v[i] for v in vertices) for i in range(3)]
+    acc = len(accessors)
+    accessors.append({
+        "bufferView": bv, "componentType": _COMPONENT_TYPE_FLOAT, "count": len(vertices),
+        "type": "VEC3", "min": mins, "max": maxs,
+    })
+    return acc
+
+
+def _add_color_accessor(buf: bytearray, bufferviews: list, accessors: list, colors: list) -> int:
+    _pad4(buf)
+    off = len(buf)
+    for r, g, b in colors:
+        buf += struct.pack("<3f", r / 255.0, g / 255.0, b / 255.0)
+    length = len(buf) - off
+    bv = len(bufferviews)
+    bufferviews.append({"buffer": 0, "byteOffset": off, "byteLength": length, "target": _TARGET_ARRAY_BUFFER})
+    acc = len(accessors)
+    accessors.append({"bufferView": bv, "componentType": _COMPONENT_TYPE_FLOAT, "count": len(colors), "type": "VEC3"})
+    return acc
+
+
+def _add_index_accessor(buf: bytearray, bufferviews: list, accessors: list, indices: list) -> int:
+    _pad4(buf)
+    off = len(buf)
+    for i in indices:
+        buf += struct.pack("<I", i)
+    length = len(buf) - off
+    bv = len(bufferviews)
+    bufferviews.append({"buffer": 0, "byteOffset": off, "byteLength": length, "target": _TARGET_ELEMENT_ARRAY_BUFFER})
+    acc = len(accessors)
+    accessors.append({"bufferView": bv, "componentType": _COMPONENT_TYPE_U32, "count": len(indices), "type": "SCALAR"})
+    return acc
+
+
+def meshes_to_gltf(meshes: list) -> tuple[dict, bytes]:
+    """Build a glTF 2.0 JSON document + binary buffer from mixed IR meshes.
+
+    Triangle meshes (`.faces` non-empty) become indexed TRIANGLES primitives.
+    Point clouds (`.faces` empty, per the `ir3d.Mesh` convention) become
+    un-indexed POINTS primitives (mode 0) carrying a `COLOR_0` attribute.
+    Both kinds share one buffer/bufferView/accessor list, 4-byte aligned.
+    """
+    buf = bytearray()
+    accessors: list = []
+    bufferviews: list = []
+    gltf_meshes: list = []
+
+    for m in meshes:
+        if not m.vertices:
+            continue
+        pos_acc = _add_position_accessor(buf, bufferviews, accessors, m.vertices)
+
+        if _is_point_cloud(m):
+            attributes = {"POSITION": pos_acc}
+            if m.colors:
+                attributes["COLOR_0"] = _add_color_accessor(buf, bufferviews, accessors, m.colors)
+            primitive = {"attributes": attributes, "mode": _MODE_POINTS}
+        else:
+            idx = _triangulate(m.faces)
+            idx_acc = _add_index_accessor(buf, bufferviews, accessors, idx)
+            primitive = {"attributes": {"POSITION": pos_acc}, "indices": idx_acc}
+
+        gltf_meshes.append({"name": m.name, "primitives": [primitive]})
+
+    gltf = {
+        "asset": {"version": "2.0", "generator": "strata-3dvt-tour3d"},
+        "buffers": [{"byteLength": len(buf), "uri": "acropolis.bin"}],
+        "bufferViews": bufferviews,
+        "accessors": accessors,
+        "meshes": gltf_meshes,
+        "nodes": [{"mesh": i, "name": gm["name"]} for i, gm in enumerate(gltf_meshes)],
+        "scenes": [{"nodes": list(range(len(gltf_meshes)))}],
+        "scene": 0,
+    }
+    return gltf, bytes(buf)
+
+
+def _load_all(inv: dict) -> dict:
+    """Load every inner file across every EIT container referenced by `inv`."""
+    data: dict = {}
+    for container in sorted({m["container"] for m in inv.values()}):
+        data.update(dict(tf.iter_tour_files(container)))
+    return data
+
+
+def _cloud_filename(inner_name: str) -> str:
+    """`/carytid.3cl` -> `carytid.3cl` (match `.3sc` CLOUDSCALED entries, which
+    reference clouds without the leading container-root slash)."""
+    return inner_name.rsplit("/", 1)[-1]
+
+
+def build_acropolis(out_dir) -> dict:
+    """Decode every Acropolis (7015) EIT container and emit the glTF deliverable.
+
+    Writes `acropolis.gltf`, `acropolis.bin`, `acropolis.scene.json`
+    (`{nodes, lights, cloud_placements}`), and `acropolis.hotspots.json`
+    (`[{id, text, anchor, icon, macros}]`) into `out_dir`.
+
+    Returns a summary dict:
+      `{"tri_meshes", "point_clouds", "vertices", "points", "lights",
+        "hotspots", "skipped"}` -- `skipped` lists `.3cl` inner filenames
+      that failed to decode (e.g. `wordcld.3cl`, which is a version-2 file
+      whose trailer doesn't match `decode_3cl`'s framing check).
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    inv = tf.inventory()
+    data = _load_all(inv)
+
+    # -- .3sc: aggregate hotspots + CLOUDSCALED placements over every container.
+    hotspots: list = []
+    placements: list = []
+    for name in sorted(n for n in data if n.lower().endswith(".3sc")):
+        parsed = t3.parse_3sc(data[name])
+        hotspots += parsed["hotspots"]
+        placements += parsed["placements"]
+
+    scale_by_cloud: dict = {}
+    for p in placements:
+        scale_by_cloud.setdefault(p["cloud"], p["scale"])
+
+    # -- .x: triangle meshes (base geometry).
+    tri_meshes: list = []
+    for name in sorted(n for n in data if n.lower().endswith(".x")):
+        tri_meshes += dxrm.parse_x(data[name])
+
+    # -- .3cl: point-cloud statues; skip files that fail to decode (e.g. wordcld.3cl).
+    point_clouds: list = []
+    skipped: list = []
+    for name in sorted(n for n in data if n.lower().endswith(".3cl")):
+        try:
+            clouds = t3.decode_3cl(data[name])
+        except ValueError as exc:
+            fname = _cloud_filename(name)
+            logger.warning("skipping %s: %s", fname, exc)
+            skipped.append(fname)
+            continue
+        scale = scale_by_cloud.get(_cloud_filename(name), 1.0)
+        for cloud in clouds:
+            if scale != 1.0:
+                cloud.vertices = [(x * scale, y * scale, z * scale) for x, y, z in cloud.vertices]
+            cloud.name = _cloud_filename(name)
+            point_clouds.append(cloud)
+
+    # -- .3lt: lights (+ placement-echo nodes, no geometry).
+    nodes: list = []
+    lights: list = []
+    for name in sorted(n for n in data if n.lower().endswith(".3lt")):
+        n3, l3 = t3.decode_3lt(data[name])
+        nodes += n3
+        lights += l3
+
+    meshes = tri_meshes + point_clouds
+    gltf, binbuf = meshes_to_gltf(meshes)
+
+    (out / "acropolis.gltf").write_text(json.dumps(gltf, indent=2))
+    (out / "acropolis.bin").write_bytes(binbuf)
+    (out / "acropolis.scene.json").write_text(json.dumps({
+        "nodes": [{"name": n.name, "transform": n.transform} for n in nodes],
+        "lights": [{"name": l.name, "position": l.position, "color": l.color} for l in lights],
+        "cloud_placements": placements,
+    }, indent=2))
+    (out / "acropolis.hotspots.json").write_text(json.dumps([
+        {"id": h.id, "text": h.text, "anchor": h.anchor, "icon": h.icon, "macros": h.macros}
+        for h in hotspots
+    ], indent=2))
+
+    return {
+        "tri_meshes": len(tri_meshes),
+        "point_clouds": len(point_clouds),
+        "vertices": sum(len(m.vertices) for m in tri_meshes),
+        "points": sum(len(m.vertices) for m in point_clouds),
+        "lights": len(lights),
+        "hotspots": len(hotspots),
+        "skipped": skipped,
+    }
