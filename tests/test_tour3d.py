@@ -4,6 +4,13 @@ Corrections applied vs. the original task-8 brief (see task-8-brief.md +
 task-8 prompt corrections): `.3cl` decodes to point-cloud Meshes (no BMPs),
 `wordcld.3cl` is version-2-but-mismatched-trailer and must be skipped, and
 `.3lt` yields lights (not object placements).
+
+`CONTENT/WORLD/7015/` holds 7 sibling `.EIT` containers -- 7 DIFFERENT
+tours (Acropolis, Rome, Persepolis, Colosseum, Abu Simbel, Azuchi Castle).
+`build_acropolis` must scope itself to ONLY the Acropolis container
+(identified by its `/acr.x` mesh), so the assertions below are tightened
+to Acropolis-only magnitudes -- they must NOT tolerate merged-tours counts
+(e.g. ~19585 tri_meshes / ~1114 lights from all 7 tours combined).
 """
 import json
 import unittest
@@ -22,6 +29,7 @@ class TestTour3d(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             summary = tour3d.build_acropolis(d)
+            print("build_acropolis summary:", summary)
             out = Path(d)
 
             gltf = json.loads((out / "acropolis.gltf").read_text())
@@ -37,13 +45,20 @@ class TestTour3d(unittest.TestCase):
             self.assertIn("lights", scene)
             self.assertTrue(scene["lights"])
 
-            # Corrected reality: 6 decodable point clouds (wordcld.3cl skipped)
-            # plus the acr.x triangle mesh (which itself decodes to > 1 sub-mesh).
-            self.assertGreaterEqual(summary["point_clouds"], 6)
-            self.assertGreater(summary["tri_meshes"], 1)
+            # Corrected reality: build_acropolis is scoped to the SINGLE EIT
+            # container holding /acr.x (the Acropolis tour), not all 7 tours
+            # under CONTENT/WORLD/7015/. Acropolis-only magnitudes:
+            #   tri_meshes ~1542 (from acr.x alone -- NOT ~19585 merged)
+            #   point_clouds == 6 (7 .3cl files minus wordcld.3cl, skipped)
+            #   lights ~71 (from acr.3lt alone -- NOT ~1114 merged)
+            #   hotspots from this tour's own .3sc scripts only
+            self.assertGreater(summary["tri_meshes"], 1000)
+            self.assertLess(summary["tri_meshes"], 3000)
+            self.assertEqual(summary["point_clouds"], 6)
             self.assertGreater(summary["points"], 0)
             self.assertGreater(summary["vertices"], 0)
             self.assertGreater(summary["lights"], 0)
+            self.assertLess(summary["lights"], 200)
             self.assertGreater(summary["hotspots"], 0)
             self.assertIn("wordcld.3cl", summary["skipped"])
 

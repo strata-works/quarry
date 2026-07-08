@@ -147,12 +147,23 @@ def meshes_to_gltf(meshes: list) -> tuple[dict, bytes]:
     return gltf, bytes(buf)
 
 
-def _load_all(inv: dict) -> dict:
-    """Load every inner file across every EIT container referenced by `inv`."""
-    data: dict = {}
-    for container in sorted({m["container"] for m in inv.values()}):
-        data.update(dict(tf.iter_tour_files(container)))
-    return data
+def _find_acropolis_container(inv: dict) -> str:
+    """Find the single EIT container holding `/acr.x` -- the Acropolis tour.
+
+    `tf.inventory()` indexes inner filenames -> {"container", "size", "ext"}
+    across every `.EIT` under `CONTENT/WORLD/7015/` (Acropolis, Rome,
+    Persepolis, Colosseum, Abu Simbel, Azuchi Castle...). Only the Acropolis
+    container has an `/acr.x` triangle mesh, so that's the discriminator.
+    """
+    for name, meta in inv.items():
+        if name.lower() == "/acr.x":
+            return meta["container"]
+    raise LookupError("no EIT container with /acr.x found -- Acropolis tour missing from inventory")
+
+
+def _load_container(container: str) -> dict:
+    """Load every inner file from a single EIT container."""
+    return dict(tf.iter_tour_files(container))
 
 
 def _cloud_filename(inner_name: str) -> str:
@@ -162,7 +173,14 @@ def _cloud_filename(inner_name: str) -> str:
 
 
 def build_acropolis(out_dir) -> dict:
-    """Decode every Acropolis (7015) EIT container and emit the glTF deliverable.
+    """Decode the Acropolis EIT container (identified by its `/acr.x` mesh)
+    and emit the glTF deliverable.
+
+    `CONTENT/WORLD/7015/` holds 7 sibling `.EIT` containers, each a
+    DIFFERENT 3D Virtual Tour (Acropolis, Rome, Persepolis, Colosseum, Abu
+    Simbel, Azuchi Castle...). Only the one containing `/acr.x` is the
+    Acropolis; this function loads that single container's inner files and
+    does NOT merge data across containers.
 
     Writes `acropolis.gltf`, `acropolis.bin`, `acropolis.scene.json`
     (`{nodes, lights, cloud_placements}`), and `acropolis.hotspots.json`
@@ -178,9 +196,10 @@ def build_acropolis(out_dir) -> dict:
     out.mkdir(parents=True, exist_ok=True)
 
     inv = tf.inventory()
-    data = _load_all(inv)
+    container = _find_acropolis_container(inv)
+    data = _load_container(container)
 
-    # -- .3sc: aggregate hotspots + CLOUDSCALED placements over every container.
+    # -- .3sc: aggregate hotspots + CLOUDSCALED placements over this container's scripts.
     hotspots: list = []
     placements: list = []
     for name in sorted(n for n in data if n.lower().endswith(".3sc")):
