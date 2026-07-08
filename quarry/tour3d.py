@@ -161,6 +161,11 @@ def _find_acropolis_container(inv: dict) -> str:
     raise LookupError("no EIT container with /acr.x found -- Acropolis tour missing from inventory")
 
 
+def _all_containers(inv: dict) -> list:
+    """Every distinct EIT container path referenced in the inventory, sorted."""
+    return sorted({meta["container"] for meta in inv.values()})
+
+
 def _load_container(container: str) -> dict:
     """Load every inner file from a single EIT container."""
     return dict(tf.iter_tour_files(container))
@@ -172,38 +177,45 @@ def _cloud_filename(inner_name: str) -> str:
     return inner_name.rsplit("/", 1)[-1]
 
 
-def build_acropolis(out_dir) -> dict:
-    """Decode the Acropolis EIT container (identified by its `/acr.x` mesh)
-    and emit the glTF deliverable.
+def _tour_name(data: dict) -> str:
+    """Derive the tour code from the container's single `.x` file's base name.
 
-    `CONTENT/WORLD/7015/` holds 7 sibling `.EIT` containers, each a
-    DIFFERENT 3D Virtual Tour (Acropolis, Rome, Persepolis, Colosseum, Abu
-    Simbel, Azuchi Castle...). Only the one containing `/acr.x` is the
-    Acropolis; this function loads that single container's inner files and
-    does NOT merge data across containers.
-
-    Writes `acropolis.gltf`, `acropolis.bin`, `acropolis.scene.json`
-    (`{nodes, lights, cloud_placements}`), and `acropolis.hotspots.json`
-    (`[{id, text, anchor, icon, macros}]`) into `out_dir`.
-
-    Returns a summary dict:
-      `{"tri_meshes", "point_clouds", "vertices", "points", "lights",
-        "hotspots", "skipped"}` -- `skipped` lists `.3cl` inner filenames
-      that failed to decode (e.g. `wordcld.3cl`, which is a version-2 file
-      whose trailer doesn't match `decode_3cl`'s framing check).
+    e.g. `/acr.x` -> `acr`, `/rom.x` -> `rom`, `/azuchi.x` -> `azuchi`. Every
+    container in the corpus has exactly one `.x` file (P2-B).
     """
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
+    x_names = sorted(n for n in data if n.lower().endswith(".x"))
+    if not x_names:
+        raise LookupError("container has no .x file -- cannot derive tour name")
+    return _cloud_filename(x_names[0]).rsplit(".", 1)[0].lower()
 
-    inv = tf.inventory()
-    container = _find_acropolis_container(inv)
-    data = _load_container(container)
+
+def _assemble_tour(data: dict) -> dict:
+    """Decode every inner file of ONE already-loaded EIT container into IR.
+
+    Shared by `build_tour`/`build_acropolis`/`build_all` so the per-format
+    decode + skip/log conventions live in exactly one place.
+
+    Returns `{"tour", "tri_meshes", "point_clouds", "wm_exact", "wm_scan",
+    "nodes", "lights", "hotspots", "placements", "skipped"}` -- IR objects,
+    not yet serialized to glTF/JSON.
+    """
+    tour = _tour_name(data)
 
     # -- .3sc: aggregate hotspots + CLOUDSCALED placements over this container's scripts.
+    # Skip files with malformed assignments (e.g. `bea`'s geo.3sc has an
+    # ANCHORPOINT using `:` instead of `,` as a separator) rather than
+    # failing the whole tour.
     hotspots: list = []
     placements: list = []
+    skipped: list = []
     for name in sorted(n for n in data if n.lower().endswith(".3sc")):
-        parsed = t3.parse_3sc(data[name])
+        fname = _cloud_filename(name)
+        try:
+            parsed = t3.parse_3sc(data[name])
+        except ValueError as exc:
+            logger.warning("skipping %s: %s", fname, exc)
+            skipped.append(fname)
+            continue
         hotspots += parsed["hotspots"]
         placements += parsed["placements"]
 
@@ -216,9 +228,27 @@ def build_acropolis(out_dir) -> dict:
     for name in sorted(n for n in data if n.lower().endswith(".x")):
         tri_meshes += dxrm.parse_x(data[name])
 
+    # -- .3wm: world-mesh triangle meshes (one per floor/level/stair); skip
+    # degenerate files (e.g. STAIR5.3WM) rather than failing the whole tour.
+    wm_exact = 0
+    wm_scan = 0
+    for name in sorted(n for n in data if n.lower().endswith(".3wm")):
+        fname = _cloud_filename(name)
+        try:
+            mesh, mode = t3.decode_3wm(data[name])
+        except ValueError as exc:
+            logger.warning("skipping %s: %s", fname, exc)
+            skipped.append(fname)
+            continue
+        mesh.name = fname
+        tri_meshes.append(mesh)
+        if mode == "exact":
+            wm_exact += 1
+        elif mode == "scan":
+            wm_scan += 1
+
     # -- .3cl: point-cloud statues; skip files that fail to decode (e.g. wordcld.3cl).
     point_clouds: list = []
-    skipped: list = []
     for name in sorted(n for n in data if n.lower().endswith(".3cl")):
         try:
             clouds = t3.decode_3cl(data[name])
@@ -242,27 +272,127 @@ def build_acropolis(out_dir) -> dict:
         nodes += n3
         lights += l3
 
+    return {
+        "tour": tour,
+        "tri_meshes": tri_meshes,
+        "point_clouds": point_clouds,
+        "wm_exact": wm_exact,
+        "wm_scan": wm_scan,
+        "nodes": nodes,
+        "lights": lights,
+        "hotspots": hotspots,
+        "placements": placements,
+        "skipped": skipped,
+    }
+
+
+def _write_tour_artifacts(out_dir, tour: str, assembled: dict) -> dict:
+    """Serialize one assembled tour's IR to `<out_dir>/<tour>.{gltf,bin,scene.json,hotspots.json}`.
+
+    Returns the public summary dict (see `build_tour`).
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    tri_meshes = assembled["tri_meshes"]
+    point_clouds = assembled["point_clouds"]
+    nodes = assembled["nodes"]
+    lights = assembled["lights"]
+    hotspots = assembled["hotspots"]
+    placements = assembled["placements"]
+
     meshes = tri_meshes + point_clouds
     gltf, binbuf = meshes_to_gltf(meshes)
+    gltf["buffers"][0]["uri"] = f"{tour}.bin"
 
-    (out / "acropolis.gltf").write_text(json.dumps(gltf, indent=2))
-    (out / "acropolis.bin").write_bytes(binbuf)
-    (out / "acropolis.scene.json").write_text(json.dumps({
+    (out / f"{tour}.gltf").write_text(json.dumps(gltf, indent=2))
+    (out / f"{tour}.bin").write_bytes(binbuf)
+    (out / f"{tour}.scene.json").write_text(json.dumps({
         "nodes": [{"name": n.name, "transform": n.transform} for n in nodes],
         "lights": [{"name": l.name, "position": l.position, "color": l.color} for l in lights],
         "cloud_placements": placements,
     }, indent=2))
-    (out / "acropolis.hotspots.json").write_text(json.dumps([
+    (out / f"{tour}.hotspots.json").write_text(json.dumps([
         {"id": h.id, "text": h.text, "anchor": h.anchor, "icon": h.icon, "macros": h.macros}
         for h in hotspots
     ], indent=2))
 
     return {
+        "tour": tour,
         "tri_meshes": len(tri_meshes),
         "point_clouds": len(point_clouds),
+        "wm_meshes": assembled["wm_exact"] + assembled["wm_scan"],
+        "wm_exact": assembled["wm_exact"],
+        "wm_scan": assembled["wm_scan"],
         "vertices": sum(len(m.vertices) for m in tri_meshes),
         "points": sum(len(m.vertices) for m in point_clouds),
         "lights": len(lights),
         "hotspots": len(hotspots),
-        "skipped": skipped,
+        "skipped": assembled["skipped"],
     }
+
+
+def build_tour(container_path, out_dir) -> dict:
+    """Decode ONE EIT container (one 3DVT tour) and emit its glTF deliverable.
+
+    The tour code is derived from the container's single `.x` file's base
+    name (e.g. `/rom.x` -> `rom`). Writes `<tour>.gltf`, `<tour>.bin`,
+    `<tour>.scene.json` (`{nodes, lights, cloud_placements}`), and
+    `<tour>.hotspots.json` (`[{id, text, anchor, icon, macros}]`) into
+    `out_dir`.
+
+    Returns a summary dict: `{"tour", "tri_meshes", "point_clouds",
+    "wm_meshes", "wm_exact", "wm_scan", "vertices", "points", "lights",
+    "hotspots", "skipped"}` -- `skipped` lists inner filenames (`.3cl`
+    and/or `.3wm`) that failed to decode and were dropped.
+    """
+    data = _load_container(container_path)
+    assembled = _assemble_tour(data)
+    return _write_tour_artifacts(out_dir, assembled["tour"], assembled)
+
+
+def build_all(out_root) -> dict:
+    """Decode every EIT container under `tf.TOUR_7015_DIR` (all 7 tours).
+
+    Writes each tour's deliverables into its own `<out_root>/<tour>/`
+    subdirectory (fully isolated -- no cross-container merging). Returns
+    `{tour: summary}` for all 7 tours (see `build_tour` for the summary shape).
+    """
+    out_root = Path(out_root)
+    inv = tf.inventory()
+    summaries: dict = {}
+    for container in _all_containers(inv):
+        data = _load_container(container)
+        assembled = _assemble_tour(data)
+        tour = assembled["tour"]
+        summaries[tour] = _write_tour_artifacts(out_root / tour, tour, assembled)
+    return summaries
+
+
+def build_acropolis(out_dir) -> dict:
+    """Decode the Acropolis EIT container (identified by its `/acr.x` mesh)
+    and emit the glTF deliverable.
+
+    `CONTENT/WORLD/7015/` holds 7 sibling `.EIT` containers, each a
+    DIFFERENT 3D Virtual Tour (Acropolis, Rome, Persepolis, Colosseum, Abu
+    Simbel, Azuchi Castle...). Only the one containing `/acr.x` is the
+    Acropolis; this function loads that single container's inner files and
+    does NOT merge data across containers.
+
+    Thin wrapper sharing `build_tour`'s assembly/serialization helpers
+    (`_assemble_tour` + `_write_tour_artifacts`) for backward compatibility
+    -- writes `acropolis.gltf` (not `acr.gltf`) to match the
+    pre-generalization filenames that existing tests/tools depend on.
+
+    Returns a summary dict (see `build_tour`); note this now ALSO includes
+    `acr.3wm` as a triangle mesh (previously `.3wm` was not decoded at all),
+    which slightly raises `tri_meshes`/`vertices` versus the pre-P2-C
+    Acropolis-only build. `point_clouds`, `lights`, and `hotspots` are
+    unaffected.
+    """
+    inv = tf.inventory()
+    container = _find_acropolis_container(inv)
+    data = _load_container(container)
+    assembled = _assemble_tour(data)
+    assert assembled["tour"] == "acr"
+    return _write_tour_artifacts(out_dir, "acropolis", assembled)
