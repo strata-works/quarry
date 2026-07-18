@@ -11,7 +11,10 @@ Acropolis-only filename stem) it is validating.
 The emitted glTF mixes two kinds of primitives (see `tour3d.meshes_to_gltf`):
   * TRIANGLE meshes (from `.x` via dxrm.parse_x, or `.3wm` via
     threedvt.decode_3wm) -- indexed, `mode` key is OMITTED (glTF default is
-    4/TRIANGLES).
+    4/TRIANGLES). `.x` meshes are split one-primitive-per-face-material,
+    each referencing an unlit glTF material (KHR_materials_unlit +
+    baseColorFactor); `.3wm` meshes carry no materials and stay
+    POSITION-only.
   * POINT clouds (from `.3cl` statues via threedvt.decode_3cl) -- `mode: 0`,
     a `COLOR_0` attribute, and NO `indices` (points are legitimately
     un-indexed; this is not a defect).
@@ -73,10 +76,40 @@ def check_invariants(out_dir) -> list:
 
     accs = gltf.get("accessors", [])
 
+    materials = gltf.get("materials", [])
+    textures = gltf.get("textures", [])
+    images = gltf.get("images", [])
+    if materials:
+        # `.x` materials are emitted as unlit (KHR_materials_unlit); the
+        # extension must be declared or strict loaders will reject the file.
+        if "KHR_materials_unlit" not in gltf.get("extensionsUsed", []):
+            v.append("materials present but KHR_materials_unlit not in extensionsUsed")
+        for i, mat in enumerate(materials):
+            pbr = mat.get("pbrMetallicRoughness", {})
+            factor = pbr.get("baseColorFactor")
+            if (not isinstance(factor, list) or len(factor) != 4
+                    or any(not 0.0 <= c <= 1.0 for c in factor)):
+                v.append(f"material {i} ({mat.get('name')}) has invalid baseColorFactor {factor!r}")
+            tex_info = pbr.get("baseColorTexture")
+            if tex_info is not None and not 0 <= tex_info.get("index", -1) < len(textures):
+                v.append(f"material {i} ({mat.get('name')}) baseColorTexture index out of range")
+    for i, tex in enumerate(textures):
+        if not 0 <= tex.get("source", -1) < len(images):
+            v.append(f"texture {i} source out of range")
+    for i, img in enumerate(images):
+        # Images must be embedded (bufferView), never external URIs -- the
+        # deliverable is a self-contained gltf+bin pair (packed to GLB
+        # downstream); bufferView bounds are covered by the global check.
+        if "bufferView" not in img:
+            v.append(f"image {i} ({img.get('name')}) is not embedded via bufferView")
+
     for mesh in gltf.get("meshes", []):
         name = mesh.get("name")
         for prim in mesh.get("primitives", []):
             attrs = prim.get("attributes", {})
+
+            if "material" in prim and not 0 <= prim["material"] < len(materials):
+                v.append(f"mesh {name} primitive references material {prim['material']} out of range")
 
             if "POSITION" not in attrs:
                 v.append(f"mesh {name} primitive missing POSITION attribute")
@@ -90,6 +123,16 @@ def check_invariants(out_dir) -> list:
             nverts = pos.get("count", 0)
             if nverts <= 0:
                 v.append(f"mesh {name} has zero vertices")
+
+            if "TEXCOORD_0" in attrs:
+                uv = accs[attrs["TEXCOORD_0"]]
+                if uv.get("type") != "VEC2" or uv.get("componentType") != 5126:
+                    v.append(f"mesh {name} TEXCOORD_0 accessor is not VEC2 FLOAT")
+                if uv.get("count") != nverts:
+                    v.append(
+                        f"mesh {name} TEXCOORD_0 count ({uv.get('count')}) "
+                        f"!= POSITION count ({nverts})"
+                    )
 
             mode = prim.get("mode", 4)  # glTF default mode is 4 (TRIANGLES)
 

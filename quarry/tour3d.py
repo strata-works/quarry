@@ -8,7 +8,14 @@ writes a minimal, dependency-free glTF 2.0 buffer/JSON pair plus companion
 
 Two geometry kinds land in the SAME glTF buffer:
   * triangle meshes (`.x`, via `dxrm.parse_x`) -- `mesh.faces` non-empty,
-    emitted as an indexed TRIANGLES primitive (mode 4, the glTF default).
+    emitted as indexed TRIANGLES primitives (mode 4, the glTF default),
+    split one-primitive-per-face-material. The `.x` material set
+    (`ir3d.Material.diffuse` RGBA + `Mesh.face_material` face indexes) is
+    preserved as glTF materials: `pbrMetallicRoughness.baseColorFactor`
+    tagged `KHR_materials_unlit` (the tours are pre-lit assets; renderers
+    should show them unlit, matching the point clouds' COLOR_0 treatment).
+    `.3wm` world meshes carry no materials in the source and stay
+    POSITION-only.
   * point clouds (`.3cl`, via `threedvt.decode_3cl`) -- `mesh.faces` is
     ALWAYS empty (that's the point-cloud convention documented on
     `ir3d.Mesh`); emitted as an un-indexed POINTS primitive (mode 0) with a
@@ -91,6 +98,77 @@ def _add_color_accessor(buf: bytearray, bufferviews: list, accessors: list, colo
     return acc
 
 
+def _clamp01(x: float) -> float:
+    return 0.0 if x < 0.0 else 1.0 if x > 1.0 else float(x)
+
+
+_IMAGE_MIME = {
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+    # Off-spec (glTF 2.0 only blesses jpeg/png), declared truthfully: our
+    # renderer (flutter_scene) never reads mimeType and hands the raw bytes
+    # to Flutter's image codec, which decodes gif/bmp natively. Strict
+    # third-party loaders may reject these entries.
+    "gif": "image/gif", "bmp": "image/bmp",
+}
+
+
+def _gltf_material(mat: ir3d.Material, texture_index) -> dict:
+    """Serialize an IR material as an unlit glTF material.
+
+    `baseColorFactor` carries the 11-float Material body's diffuse RGBA;
+    `baseColorTexture` points at the embedded TextureFilename image when the
+    container ships it (every `.x` material in the corpus is textured -- the
+    tours' whole look is texture-driven). `KHR_materials_unlit` because the
+    tours are pre-lit assets; `doubleSided` because the 1998-era `.x` meshes
+    have no consistent winding to cull by.
+    """
+    diffuse = list(mat.diffuse) + [1.0] * (4 - len(mat.diffuse))
+    pbr = {
+        "baseColorFactor": [_clamp01(c) for c in diffuse[:4]],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 1.0,
+    }
+    if texture_index is not None:
+        pbr["baseColorTexture"] = {"index": texture_index}
+        # The corpus uses the diffuse mostly as a mid-grey multiplier; leave
+        # the texture's own colors untouched when one is present.
+        pbr["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
+    entry = {
+        "pbrMetallicRoughness": pbr,
+        "extensions": {"KHR_materials_unlit": {}},
+        "doubleSided": True,
+    }
+    if mat.name:
+        entry["name"] = mat.name
+    return entry
+
+
+def _face_material_groups(m: ir3d.Mesh) -> list:
+    """Group a triangle mesh's faces by local material index, order-stable.
+
+    Returns `[(local_material_index_or_None, faces), ...]`. A mesh with no
+    materials yields one `(None, all_faces)` group. A `face_material` list
+    shorter than `faces` follows the DirectX MeshMaterialList convention:
+    the last index applies to all remaining faces (the common corpus case is
+    a single entry covering the whole mesh). Out-of-range indexes clamp to 0
+    rather than dropping geometry.
+    """
+    if not m.materials:
+        return [(None, m.faces)]
+    fm = list(m.face_material)
+    n = len(m.faces)
+    if not fm:
+        fm = [0] * n
+    elif len(fm) < n:
+        fm += [fm[-1]] * (n - len(fm))
+    groups: dict = {}
+    for face, mi in zip(m.faces, fm):
+        if not 0 <= mi < len(m.materials):
+            mi = 0
+        groups.setdefault(mi, []).append(face)
+    return [(mi, groups[mi]) for mi in sorted(groups)]
+
+
 def _add_index_accessor(buf: bytearray, bufferviews: list, accessors: list, indices: list) -> int:
     _pad4(buf)
     off = len(buf)
@@ -104,18 +182,89 @@ def _add_index_accessor(buf: bytearray, bufferviews: list, accessors: list, indi
     return acc
 
 
-def meshes_to_gltf(meshes: list) -> tuple[dict, bytes]:
+def _add_uv_accessor(buf: bytearray, bufferviews: list, accessors: list, uvs: list) -> int:
+    _pad4(buf)
+    off = len(buf)
+    for uv in uvs:
+        buf += struct.pack("<2f", float(uv[0]), float(uv[1]))
+    length = len(buf) - off
+    bv = len(bufferviews)
+    bufferviews.append({"buffer": 0, "byteOffset": off, "byteLength": length, "target": _TARGET_ARRAY_BUFFER})
+    acc = len(accessors)
+    accessors.append({"bufferView": bv, "componentType": _COMPONENT_TYPE_FLOAT, "count": len(uvs), "type": "VEC2"})
+    return acc
+
+
+def _add_image_bufferview(buf: bytearray, bufferviews: list, data: bytes) -> int:
+    """Append raw image bytes to the buffer (no accessor -- glTF images
+    reference the bufferView directly; no `target` since it is not vertex
+    data)."""
+    _pad4(buf)
+    off = len(buf)
+    buf += data
+    bv = len(bufferviews)
+    bufferviews.append({"buffer": 0, "byteOffset": off, "byteLength": len(data)})
+    return bv
+
+
+def meshes_to_gltf(meshes: list, images: dict | None = None) -> tuple[dict, bytes]:
     """Build a glTF 2.0 JSON document + binary buffer from mixed IR meshes.
 
-    Triangle meshes (`.faces` non-empty) become indexed TRIANGLES primitives.
-    Point clouds (`.faces` empty, per the `ir3d.Mesh` convention) become
-    un-indexed POINTS primitives (mode 0) carrying a `COLOR_0` attribute.
-    Both kinds share one buffer/bufferView/accessor list, 4-byte aligned.
+    Triangle meshes (`.faces` non-empty) become indexed TRIANGLES primitives,
+    one per face-material group, each referencing an unlit glTF material
+    that carries the IR diffuse RGBA (deduped by (name, diffuse, texture)
+    across all meshes) plus, when `images` supplies the TextureFilename's
+    bytes, an embedded `baseColorTexture` and a per-vertex `TEXCOORD_0`
+    (the `.x` UVs). Meshes without materials (`.3wm`) stay single
+    POSITION-only primitives. Point clouds (`.faces` empty, per the
+    `ir3d.Mesh` convention) become un-indexed POINTS primitives (mode 0)
+    carrying a `COLOR_0` attribute. Everything -- vertex data AND image
+    bytes -- shares the single .bin buffer, 4-byte aligned.
+
+    `images` maps lower-cased basenames (e.g. `"acblu87.jpg"`) to raw image
+    bytes as shipped in the EIT container (jpg/gif/bmp -- see _IMAGE_MIME
+    for the off-spec gif/bmp note).
     """
+    images = images or {}
     buf = bytearray()
     accessors: list = []
     bufferviews: list = []
     gltf_meshes: list = []
+    materials: list = []
+    material_index: dict = {}
+    gltf_images: list = []
+    gltf_textures: list = []
+    texture_index: dict = {}
+
+    def _global_texture(filename: str):
+        """Embed a TextureFilename's bytes once; returns its texture index
+        (or None when the container does not ship that image)."""
+        key = filename.lower()
+        if key in texture_index:
+            return texture_index[key]
+        data = images.get(key)
+        if data is None:
+            texture_index[key] = None
+            return None
+        bv = _add_image_bufferview(buf, bufferviews, data)
+        ext = key.rsplit(".", 1)[-1]
+        image = {"bufferView": bv, "name": filename}
+        if ext in _IMAGE_MIME:
+            image["mimeType"] = _IMAGE_MIME[ext]
+        idx = len(gltf_textures)
+        gltf_images.append(image)
+        gltf_textures.append({"source": idx, "name": filename})
+        texture_index[key] = idx
+        return idx
+
+    def _global_material(mat: ir3d.Material) -> int:
+        key = (mat.name, tuple(round(float(c), 6) for c in mat.diffuse),
+               (mat.texture or "").lower())
+        if key not in material_index:
+            tex_idx = _global_texture(mat.texture) if mat.texture else None
+            material_index[key] = len(materials)
+            materials.append(_gltf_material(mat, tex_idx))
+        return material_index[key]
 
     for m in meshes:
         if not m.vertices:
@@ -126,13 +275,32 @@ def meshes_to_gltf(meshes: list) -> tuple[dict, bytes]:
             attributes = {"POSITION": pos_acc}
             if m.colors:
                 attributes["COLOR_0"] = _add_color_accessor(buf, bufferviews, accessors, m.colors)
-            primitive = {"attributes": attributes, "mode": _MODE_POINTS}
+            primitives = [{"attributes": attributes, "mode": _MODE_POINTS}]
         else:
-            idx = _triangulate(m.faces)
-            idx_acc = _add_index_accessor(buf, bufferviews, accessors, idx)
-            primitive = {"attributes": {"POSITION": pos_acc}, "indices": idx_acc}
+            # One shared UV accessor per mesh (indices address vertices, so
+            # UVs align 1:1 with POSITION). Guard on count: a malformed
+            # MeshTextureCoords must not desync attribute lengths.
+            uv_acc = None
+            if m.uvs and len(m.uvs) == len(m.vertices):
+                uv_acc = _add_uv_accessor(buf, bufferviews, accessors, m.uvs)
+            primitives = []
+            for local_mi, faces in _face_material_groups(m):
+                idx = _triangulate(faces)
+                if not idx:
+                    continue
+                idx_acc = _add_index_accessor(buf, bufferviews, accessors, idx)
+                attributes = {"POSITION": pos_acc}
+                if uv_acc is not None:
+                    attributes["TEXCOORD_0"] = uv_acc
+                primitive = {"attributes": attributes, "indices": idx_acc}
+                if local_mi is not None:
+                    primitive["material"] = _global_material(m.materials[local_mi])
+                primitives.append(primitive)
+            if not primitives:
+                # Every face degenerate (< 3 vertices) -- nothing to draw.
+                continue
 
-        gltf_meshes.append({"name": m.name, "primitives": [primitive]})
+        gltf_meshes.append({"name": m.name, "primitives": primitives})
 
     gltf = {
         "asset": {"version": "2.0", "generator": "strata-3dvt-tour3d"},
@@ -144,6 +312,12 @@ def meshes_to_gltf(meshes: list) -> tuple[dict, bytes]:
         "scenes": [{"nodes": list(range(len(gltf_meshes)))}],
         "scene": 0,
     }
+    if materials:
+        gltf["materials"] = materials
+        gltf["extensionsUsed"] = ["KHR_materials_unlit"]
+    if gltf_images:
+        gltf["images"] = gltf_images
+        gltf["textures"] = gltf_textures
     return gltf, bytes(buf)
 
 
@@ -272,6 +446,16 @@ def _assemble_tour(data: dict) -> dict:
         nodes += n3
         lights += l3
 
+    # -- texture images: every `.x` material carries a TextureFilename and
+    # the referenced jpg/gif/bmp files ship inside the same container; keyed
+    # by lower-cased basename to match the (case-insensitive) references.
+    images: dict = {}
+    for name in data:
+        base = _cloud_filename(name)
+        ext = base.rsplit(".", 1)[-1].lower()
+        if ext in ("jpg", "jpeg", "png", "gif", "bmp"):
+            images[base.lower()] = data[name]
+
     return {
         "tour": tour,
         "tri_meshes": tri_meshes,
@@ -282,6 +466,7 @@ def _assemble_tour(data: dict) -> dict:
         "lights": lights,
         "hotspots": hotspots,
         "placements": placements,
+        "images": images,
         "skipped": skipped,
     }
 
@@ -302,7 +487,7 @@ def _write_tour_artifacts(out_dir, tour: str, assembled: dict) -> dict:
     placements = assembled["placements"]
 
     meshes = tri_meshes + point_clouds
-    gltf, binbuf = meshes_to_gltf(meshes)
+    gltf, binbuf = meshes_to_gltf(meshes, images=assembled.get("images"))
     gltf["buffers"][0]["uri"] = f"{tour}.bin"
 
     (out / f"{tour}.gltf").write_text(json.dumps(gltf, indent=2))
